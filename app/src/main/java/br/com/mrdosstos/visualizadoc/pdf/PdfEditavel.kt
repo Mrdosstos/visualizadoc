@@ -3,6 +3,8 @@ package br.com.mrdosstos.visualizadoc.pdf
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -45,6 +47,9 @@ class PdfEditavel private constructor(private val doc: PDDocument) : Closeable {
 
     /** Edição permitida pelo próprio arquivo (alguns PDFs proíbem alterações). */
     val podeEditar: Boolean get() = doc.currentAccessPermission.canModify()
+
+    /** Permissões com que o arquivo foi aberto (usadas para regravar com senha). */
+    val permissoes: AccessPermission get() = doc.currentAccessPermission
 
     private val trechos = mutableMapOf<Int, MutableList<TrechoPdf>>()
 
@@ -166,8 +171,23 @@ class PdfEditavel private constructor(private val doc: PDDocument) : Closeable {
 
     companion object {
         /** Abre o arquivo usando disco temporário em vez de memória para PDFs grandes. */
-        fun abrir(arquivo: File): PdfEditavel =
-            PdfEditavel(PDDocument.load(arquivo, MemoryUsageSetting.setupTempFileOnly()))
+        fun abrir(arquivo: File, senha: String = ""): PdfEditavel =
+            PdfEditavel(PDDocument.load(arquivo, senha, MemoryUsageSetting.setupTempFileOnly()))
+
+        /**
+         * Grava [origem] (sem criptografia) em [saida] exigindo [senha] para abrir.
+         * Se o PDF original tinha restrições, a senha de dono vira uma aleatória,
+         * para as restrições continuarem valendo.
+         */
+        fun gravarComSenha(origem: File, saida: OutputStream, senha: String, permissoes: AccessPermission) {
+            PDDocument.load(origem, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                val senhaDono = if (permissoes.isOwnerPermission) senha else java.util.UUID.randomUUID().toString()
+                val politica = StandardProtectionPolicy(senhaDono, senha, AccessPermission(permissoes.permissionBytes))
+                politica.encryptionKeyLength = 256
+                doc.protect(politica)
+                doc.save(saida)
+            }
+        }
 
         fun normalizar(texto: String): String =
             Normalizer.normalize(texto, Normalizer.Form.NFD)

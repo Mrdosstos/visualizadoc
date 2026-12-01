@@ -13,12 +13,14 @@ import br.com.mrdosstos.visualizadoc.core.ResultadoSalvar
 import br.com.mrdosstos.visualizadoc.pdf.Ocorrencia
 import br.com.mrdosstos.visualizadoc.pdf.PdfEditavel
 import br.com.mrdosstos.visualizadoc.pdf.TrechoPdf
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
@@ -60,6 +62,9 @@ class EditorPdf(
         private set
     var salvando by mutableStateOf(false)
         private set
+    /** O PDF pede senha e ela será mantida ao salvar. */
+    var protegidoPorSenha by mutableStateOf(false)
+        private set
 
     var buscaAberta by mutableStateOf(false)
         private set
@@ -74,6 +79,10 @@ class EditorPdf(
     private val pasta = File(app.cacheDir, "pdf-trabalho/${UUID.randomUUID()}")
     private var pdf: PdfEditavel? = null
     private var copias = 0
+
+    /** Senha de abertura informada pelo usuário (null se o PDF não pede senha). */
+    private var senha: String? = null
+    private var permissoes: AccessPermission? = null
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val fila = Dispatchers.IO.limitedParallelism(1)
@@ -94,6 +103,54 @@ class EditorPdf(
                 estado = EstadoPdf.Erro("Não foi possível abrir o PDF.\n${e.message ?: ""}")
             }
         }
+    }
+
+    /**
+     * Abre o PDF protegido com a [senhaDigitada]: a cópia desenhada passa a ser
+     * uma versão sem criptografia (só no cache). Retorna mensagem de erro ou null.
+     */
+    suspend fun desbloquear(senhaDigitada: String): String? {
+        preparandoTexto = true
+        return try {
+            val (aberto, copia) = withContext(fila) {
+                val p = PdfEditavel.abrir(File(pasta, "copia-0.pdf"), senhaDigitada)
+                try {
+                    copias++
+                    val nova = File(pasta, "copia-$copias.pdf")
+                    p.salvar(nova)
+                    p to nova
+                } catch (e: Exception) {
+                    p.close()
+                    throw e
+                }
+            }
+            pdf = aberto
+            senha = senhaDigitada
+            permissoes = aberto.permissoes
+            protegidoPorSenha = true
+            arquivoRender = copia
+            null
+        } catch (_: InvalidPasswordException) {
+            "Senha incorreta."
+        } catch (_: OutOfMemoryError) {
+            "O PDF é grande demais para abrir com senha neste aparelho."
+        } catch (e: Exception) {
+            "Não foi possível abrir o PDF: ${e.message}"
+        } finally {
+            preparandoTexto = false
+        }
+    }
+
+    /** Faz o próximo salvamento gravar o PDF sem senha. Retorna a mensagem para mostrar. */
+    fun removerSenha(): String {
+        // Com a senha só de leitura (sem ser a de dono), tirar a senha também tiraria as restrições.
+        if (permissoes?.isOwnerPermission != true) {
+            return "Este PDF tem restrições de uso. A senha não pode ser removida."
+        }
+        senha = null
+        protegidoPorSenha = false
+        modificado = true
+        return "A senha será removida ao salvar."
     }
 
     /** Trechos de texto da página (vazio se o texto ainda não foi preparado). */
@@ -178,8 +235,17 @@ class EditorPdf(
         val copia = arquivoRender ?: return ResultadoSalvar.Erro("O PDF ainda não foi carregado.")
         salvando = true
         return try {
-            withContext(Dispatchers.IO) {
-                val bytes = copia.readBytes()
+            val senhaAtual = senha
+            val permissoesAtuais = permissoes
+            withContext(fila) {
+                // PDF aberto com senha: regrava com a mesma senha (a cópia desenhada não tem criptografia).
+                val bytes = if (senhaAtual != null && permissoesAtuais != null) {
+                    ByteArrayOutputStream().also {
+                        PdfEditavel.gravarComSenha(copia, it, senhaAtual, permissoesAtuais)
+                    }.toByteArray()
+                } else {
+                    copia.readBytes()
+                }
                 Gravacao.abrirSaida(app, destino).use { it.write(bytes) }
             }
             modificado = false

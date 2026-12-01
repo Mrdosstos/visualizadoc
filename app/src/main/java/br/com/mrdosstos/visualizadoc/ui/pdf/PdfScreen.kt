@@ -76,6 +76,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -208,6 +211,12 @@ fun PdfScreen(editor: EditorPdf, onVoltar: () -> Unit) {
                                     text = { Text("Salvar como…") },
                                     onClick = { menuAberto = false; salvarComo.launch(editor.documento.nome) },
                                 )
+                                if (editor.protegidoPorSenha) {
+                                    DropdownMenuItem(
+                                        text = { Text("Remover senha") },
+                                        onClick = { menuAberto = false; avisar(editor.removerSenha()) },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Compartilhar") },
                                     onClick = {
@@ -240,8 +249,7 @@ fun PdfScreen(editor: EditorPdf, onVoltar: () -> Unit) {
             val erroRender = renderizacao?.exceptionOrNull()
             when {
                 editor.estado is EstadoPdf.Erro -> Mensagem((editor.estado as EstadoPdf.Erro).mensagem)
-                erroRender is SecurityException ->
-                    Mensagem("Este PDF é protegido por senha. Abrir PDFs com senha ainda não é suportado.")
+                erroRender is SecurityException -> Mensagem("Este PDF é protegido por senha.")
                 erroRender != null -> Mensagem("Não foi possível abrir o PDF.\n${erroRender.message ?: ""}")
                 pdf == null -> CircularProgressIndicator()
                 else -> PaginasPdf(pdf, editor, listState) { pagina, indice, trecho ->
@@ -255,6 +263,13 @@ fun PdfScreen(editor: EditorPdf, onVoltar: () -> Unit) {
                 ) { CircularProgressIndicator() }
             }
         }
+    }
+
+    if (renderizacao?.exceptionOrNull() is SecurityException) {
+        PedirSenha(
+            desbloquear = { editor.desbloquear(it) },
+            onCancelar = onVoltar,
+        )
     }
 
     trechoEditando?.let { atual ->
@@ -301,6 +316,45 @@ fun PdfScreen(editor: EditorPdf, onVoltar: () -> Unit) {
             },
         )
     }
+}
+
+/** Pede a senha de abertura do PDF. [desbloquear] devolve a mensagem de erro, ou null se abriu. */
+@Composable
+private fun PedirSenha(desbloquear: suspend (String) -> String?, onCancelar: () -> Unit) {
+    val escopo = rememberCoroutineScope()
+    var senha by remember { mutableStateOf("") }
+    var erro by remember { mutableStateOf<String?>(null) }
+    var abrindo by remember { mutableStateOf(false) }
+    val confirmar: () -> Unit = {
+        if (senha.isNotEmpty() && !abrindo) escopo.launch {
+            abrindo = true
+            erro = desbloquear(senha)
+            abrindo = false
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text("PDF protegido") },
+        text = {
+            OutlinedTextField(
+                value = senha,
+                onValueChange = { senha = it; erro = null },
+                label = { Text("Senha") },
+                singleLine = true,
+                isError = erro != null,
+                supportingText = erro?.let { { Text(it) } },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { confirmar() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = confirmar, enabled = senha.isNotEmpty() && !abrindo) { Text("Abrir") }
+        },
+        dismissButton = { TextButton(onClick = onCancelar) { Text("Cancelar") } },
+    )
 }
 
 @Composable
